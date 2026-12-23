@@ -23,13 +23,32 @@ function addDays(n) {                    // 回傳 n 天後的日期，格式 20
 }
 function daysLeft(date) { return Math.round((new Date(date + 'T00:00:00') - today()) / DAY); }
 
+// 錄影專用：網址後面加 ?demo，就用下面這批食材，不會讀取或改到真正的資料，重新整理就回到最初
+const DEMO = new URLSearchParams(location.search).has('demo');
+const demoData = {};
+const store = !DEMO ? window.localStorage : {
+  getItem: (k) => demoData[k] ?? null,
+  setItem: (k, v) => { demoData[k] = String(v); },
+  removeItem: (k) => { delete demoData[k]; },
+};
+if (DEMO) {
+  const list = {                         // 食材: 還能放幾天
+    菠菜: 1, 香蕉: 1, 鮮奶: 2, 嫩豆腐: 2,                                   // 快過期
+    吐司: 4, 牛番茄: 5, 青蔥: 5, 高麗菜: 8,                                 // 還沒過期
+    雞蛋: 16, 馬鈴薯: 18, 洋蔥: 24, 蒜頭: 28, 起司片: 25, 奶油: 50, 蝦仁: 52, 冷凍水餃: 75,   // 還能放很久
+  };
+  store.setItem('items', JSON.stringify(Object.entries(list).map(([name, d]) => ({ name, exp: addDays(d) }))));
+  store.setItem('prefs', JSON.stringify({ meat: '都吃', avoid: [] }));
+  sessionStorage.removeItem('splashed');                                   // 每次都播開場動畫
+}
+
 function load(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+  try { return JSON.parse(store.getItem(key)) ?? fallback; } catch { return fallback; }
 }
 function save() {
-  localStorage.setItem('items', JSON.stringify(items));
-  localStorage.setItem('shop', JSON.stringify(shop));
-  localStorage.setItem('cooked', JSON.stringify(cooked));
+  store.setItem('items', JSON.stringify(items));
+  store.setItem('shop', JSON.stringify(shop));
+  store.setItem('cooked', JSON.stringify(cooked));
 }
 
 let items = load('items', [
@@ -321,7 +340,7 @@ function openPrefs() {
   };
   $('#savePrefs').onclick = () => {
     prefs = p;
-    localStorage.setItem('prefs', JSON.stringify(prefs));
+    store.setItem('prefs', JSON.stringify(prefs));
     page.hidden = true;
     refresh();
   };
@@ -526,7 +545,7 @@ openRecipe = (r) => {
   paint();
   $('#fav').onclick = () => {
     favs = favs.includes(r.name) ? favs.filter((n) => n !== r.name) : [...favs, r.name];
-    localStorage.setItem('favs', JSON.stringify(favs));
+    store.setItem('favs', JSON.stringify(favs));
     paint();
     renderHome();
   };
@@ -561,8 +580,8 @@ function renderNew() {
   const added = names.filter((n) => !known.includes(n));
   fresh = [...new Set([...added, ...fresh])].filter((n) => names.includes(n)).slice(0, 3);
   known = names;
-  localStorage.setItem('known', JSON.stringify(known));
-  localStorage.setItem('fresh', JSON.stringify(fresh));
+  store.setItem('known', JSON.stringify(known));
+  store.setItem('fresh', JSON.stringify(fresh));
 
   const groups = fresh.map((n) => ({ name: n, list: recipesWith(n) })).filter((g) => g.list.length);
   if (!groups.length) { $('#newBox').innerHTML = ''; return; }
@@ -578,7 +597,7 @@ function renderNew() {
 renders.push(renderNew);
 
 $('#newBox').addEventListener('click', (e) => {
-  if (e.target.id === 'newOk') { fresh = []; localStorage.setItem('fresh', '[]'); renderNew(); return; }
+  if (e.target.id === 'newOk') { fresh = []; store.setItem('fresh', '[]'); renderNew(); return; }
   const b = e.target.closest('[data-r]');
   if (b) openRecipe($('#newBox').groups[b.dataset.g].list[b.dataset.r]);
 });
@@ -1033,12 +1052,12 @@ $('#importInput').addEventListener('change', async (e) => {
   const data = readBackup(await file.text());
   if (!data) { alert('這不是 One More Plate 的備份檔，資料沒有變動。'); return; }
   if (!confirm(`備份裡有 ${data.items.length} 樣食材、${data.cooked.length} 道煮過的菜。\n匯入後會取代現在的資料，要繼續嗎？`)) return;
-  const before = Object.keys(data).map((k) => [k, localStorage.getItem(k)]);
+  const before = Object.keys(data).map((k) => [k, store.getItem(k)]);
   try {
-    Object.entries(data).forEach(([k, v]) => localStorage.setItem(k, JSON.stringify(v)));
+    Object.entries(data).forEach(([k, v]) => store.setItem(k, JSON.stringify(v)));
   } catch {                              // 空間不夠：全部還原成匯入前
-    Object.keys(data).forEach((k) => localStorage.removeItem(k));
-    before.forEach(([k, v]) => { if (v !== null) localStorage.setItem(k, v); });
+    Object.keys(data).forEach((k) => store.removeItem(k));
+    before.forEach(([k, v]) => { if (v !== null) store.setItem(k, v); });
     alert('瀏覽器的空間不夠，沒有匯入，資料維持原樣。');
     return;
   }
@@ -1485,7 +1504,7 @@ openRecipe = (r) => {
   };
   const change = (d) => {
     serves = Math.min(MAX_SERVES, Math.max(1, serves + d));
-    localStorage.setItem('serves', serves);
+    store.setItem('serves', serves);
     paint();
   };
   $('#less').onclick = () => change(-1);
@@ -1516,7 +1535,7 @@ $('#snap').addEventListener('change', (e) => {
 
 // ===== 第 35 步：整理冰箱（過期食材、示範食材）=====
 // ① 第一次打開的 10 樣示範食材做記號；使用者改過期限的，就當成是他自己的
-if (localStorage.getItem('items') === null) items.forEach((it) => (it.demo = it.exp));
+if (store.getItem('items') === null) items.forEach((it) => (it.demo = it.exp));
 const isDemo = (it) => !!it.demo && it.demo === it.exp;
 items = items.filter((it) => !(isDemo(it) && expired(it)));   // 示範食材過期就自己消失，不會跳過期提醒
 
@@ -1571,6 +1590,27 @@ $('#addForm').addEventListener('submit', () => {
   items = items.filter((it) => it === last || it.name !== last.name);
   save(); refresh();
 });
+
+// ===== 第 36 步：把之前的測試食材換成新日期（每台裝置只做一次）=====
+// 想改日期就改這裡；不需要了可以整段刪掉
+const NEW_DATES = {
+  香蕉: '2026-12-25', 吐司: '2026-12-25', 嫩豆腐: '2026-12-25',              // 快過期
+  鮮奶: '2026-12-27', 青蔥: '2026-12-28', 牛番茄: '2026-12-30',              // 還沒過期
+  菠菜: '2027-01-12', 雞蛋: '2027-01-15', 起司片: '2027-01-20', 洋蔥: '2027-01-25', 蒜頭: '2027-02-01', 奶油: '2027-02-10',   // 還能放很久
+};
+if (!DEMO && !load('datesFixed', false)) {
+  if (store.getItem('items') !== null) { // 只處理之前用過的裝置，第一次來的人不受影響
+    Object.entries(NEW_DATES).forEach(([name, exp]) => {
+      items = items.filter((it) => it.name !== name);
+      items.push({ name, exp, place: foodInfo(name)[1] });
+    });
+    items.filter(expired).forEach((it) => (it.exp = '2027-01-08'));          // 其他過期的一起往後延
+    known = items.map((it) => it.name);  // 不要當成剛買的新食材
+    fresh = [];
+    save();
+  }
+  store.setItem('datesFixed', 'true');
+}
 
 // 第 18 步：冰箱是空的，就先打開冰箱
 if (items.length === 0) go('fridge');
