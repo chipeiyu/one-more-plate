@@ -150,14 +150,19 @@ function openRecipe(r) {
   page.innerHTML = `<div class="inner">
     <button class="btn" id="back">← 回到菜單</button>
     <h1>${r.name}</h1>
-    <p>約 ${r.time} 分鐘</p>
-    <h3>冰箱裡有</h3>
-    <p>${r.have.map((n) => `<span class="tag">${n}</span>`).join(' ') || '沒有'}</p>
-    <h3>要去買</h3>
-    <p>${r.buy.map((n) => `<span class="tag buy">${n}</span>`).join(' ') || '都有了！'}</p>
-    ${r.buy.length ? '<button class="btn" id="toShop">缺的加進購物清單</button>' : ''}
+    <div class="facts">
+      ${r.serve ? `<div><small>份量</small><b>${r.serve}</b></div>` : ''}
+      <div><small>時間</small><b>約 ${r.time} 分鐘</b></div>
+    </div>
+    <h3>食材</h3>
+    <ul class="ings">${r.need.map((n, i) => `<li><span>${n}${r.buy.includes(n) ? ' <em class="tag buy">要買</em>' : ''}</span>
+      <span class="amt">${r.amount ? r.amount[i] : ''}</span></li>`).join('')}</ul>
+    ${r.buy.length ? '<button class="btn" id="toShop">缺的加進購物清單</button>' : '<p class="ok">食材都有了！</p>'}
+    ${r.sauce && r.sauce.length ? `<h3>調味料</h3>
+    <ul class="ings">${r.sauce.map(([n, q]) => `<li><span>${n}</span><span class="amt">${q}</span></li>`).join('')}</ul>
+    <small class="unit">1 大匙 = 15 毫升，1 小匙 = 5 毫升，1 杯 = 240 毫升</small>` : ''}
     <h3>做法</h3>
-    <ol>${r.steps.map((s) => `<li>${s}</li>`).join('')}</ol>
+    <ol class="steps">${r.steps.map((s) => `<li>${s}</li>`).join('')}</ol>
     <button class="btn red" id="done">做好了！扣掉食材</button>
   </div>`;
   page.hidden = false;
@@ -216,7 +221,7 @@ $('#shopList').addEventListener('change', (e) => {
   save();
 });
 $('#bought').addEventListener('click', () => {
-  shop.filter((s) => s.done).forEach((s) => items.push({ name: s.name, exp: addDays(5) }));
+  shop.filter((s) => s.done).forEach((s) => stockUp(s.name));   // stockUp 在第 25 步
   shop = shop.filter((s) => !s.done);
   save(); refresh();
 });
@@ -241,7 +246,7 @@ $('#photoInput').addEventListener('change', (e) => {
       (img.width - size) / 2, (img.height - size) / 2, size, size,   // 從原圖裁哪一塊
       0, 0, 400, 400);                                                 // 畫到畫布哪裡
     const name = prompt('這道菜叫什麼？') || '無名料理';
-    cooked.unshift({ name, photo: canvas.toDataURL('image/jpeg', 0.8) });
+    cooked.unshift({ name, date: addDays(0), photo: canvas.toDataURL('image/jpeg', 0.8) });
     save(); refresh();
   };
   img.src = URL.createObjectURL(file);
@@ -637,7 +642,7 @@ renderCooked = () => {
   if (!cooked.length) {
     $('#plates').innerHTML = [['steak', '煎牛排'], ['salmon', '奶油檸檬鮭魚'], ['omelette', '歐姆蛋']]
       .map(([img, name]) => `<div class="plate demo"><img src="${IMG(img)}" alt=""><b>${name}</b></div>`).join('')
-      + '<p class="demo-note"><span>這是示範，拍照上傳後就會換成你做的菜</span></p>';
+      + '<p class="demo-note"><span>拍照上傳你做的菜</span></p>';
   }
 };
 renders[renders.indexOf(renderCookedPlain)] = renderCooked;
@@ -777,6 +782,737 @@ if (sessionStorage.getItem('splashed')) {
 $('#prefsText').remove();
 $('#prefsBtn').textContent = '飲食設定';
 renders[renders.indexOf(renderPrefs)] = () => {};   // 文字拿掉了，不用再更新
+
+// ===== 第 23 步：食材名稱認得更準 =====
+// 以前是「名字有包含就算同一種」，所以地瓜葉會被當成地瓜、鮮奶油會被當成鮮奶
+// 現在先把名字換成 FOOD 裡的標準名稱，再比是不是同一種
+const ALIAS = {                          // 平常的叫法 → 標準名稱（可以自己再加）
+  番茄: ['牛番茄'], 蔥: ['青蔥'], 蒜: ['蒜頭'], 大蒜: ['蒜頭'], 胡蘿蔔: ['紅蘿蔔'], 葡萄: ['麝香葡萄'],
+  蛋: ['雞蛋'], 牛奶: ['鮮奶'], 優格: ['原味優格'], 起司: ['起司片'], 豆腐: ['嫩豆腐', '板豆腐'],
+  雞肉: ['雞腿肉', '雞胸肉'], 雞腿: ['雞腿肉'], 雞胸: ['雞胸肉'], 絞肉: ['豬絞肉'], 豬肉: ['豬肉片'],
+  牛肉: ['牛肉片', '牛肉塊'], 五花肉: ['豬五花'], 蝦子: ['蝦仁'], 水餃: ['冷凍水餃'], 飯: ['白飯'], 麵: ['麵條'],
+};
+function kinds(raw) {                    // 回傳這個名字可能是哪些標準食材
+  const name = raw.trim()
+    .replace(/[\s\d(（].*$/, '')                                          // 「雞蛋 10 顆」→「雞蛋」
+    .replace(/[一二兩三四五六七八九十半]+[盒包瓶顆把袋條根片罐斤]$/, '') || raw;   // 「雞蛋一盒」→「雞蛋」
+  if (FOOD[name]) return [name];
+  if (ALIAS[name]) return ALIAS[name];
+  // 「有機菠菜」的結尾是菠菜，算菠菜；「地瓜葉」的結尾不是地瓜，就不算
+  const key = [...Object.keys(FOOD), ...Object.keys(ALIAS).filter((k) => k.length > 1)]
+    .filter((k) => name.endsWith(k)).sort((a, b) => b.length - a.length)[0];
+  return key ? (FOOD[key] ? [key] : ALIAS[key]) : [name];
+}
+function same(a, b) { const kb = kinds(b); return kinds(a).some((k) => kb.includes(k)); }
+
+foodInfo = (name) => FOOD[kinds(name)[0]] || [5, '冷藏', '其他'];
+recipesWith = (name) => !find(name) ? [] : BOOK   // 過期的（find 找不到）就不推薦
+  .filter((r) => r.need.some((n) => same(n, name)) && badIn(r).length === 0)
+  .map((r) => ({ ...r, have: r.need.filter((n) => find(n)), buy: r.need.filter((n) => !find(n)) }))
+  .sort((a, b) => a.buy.length - b.buy.length)
+  .slice(0, 4);
+
+// 之前存錯位置的食材（例如地瓜被放到冷藏）改回正確的位置
+items.forEach((it) => { if (FOOD[it.name]) it.place = FOOD[it.name][1]; });
+
+// ===== 第 24 步：過期的食材不拿來推薦 =====
+// 剩 0 天 = 今天到期，還可以用；小於 0 才算過期
+const expired = (it) => daysLeft(it.exp) < 0;
+find = (name) => sorted().find((it) => !expired(it) && same(it.name, name));   // 同一種有兩份，先用快到期的
+
+const renderHomeNoExpired = renderHome;
+renderHome = () => {
+  renderHomeNoExpired();
+  $('#soon').innerHTML = sorted().filter((it) => daysLeft(it.exp) <= 2).map((it) => expired(it)
+    ? `<div class="magnet old"><b>${it.name}</b><small>已過期，請確認</small></div>`
+    : `<div class="magnet"><b>${it.name}</b><small>剩 ${daysLeft(it.exp)} 天</small></div>`).join('');
+};
+renders[renders.indexOf(renderHomeNoExpired)] = renderHome;
+
+// 冰箱清單：過期的不顯示負數，改成文字提醒
+renders[renders.indexOf(renderFridgeByPlace)] = () => {
+  renderFridgeByPlace();
+  document.querySelectorAll('#fridgeList .days').forEach((el) => {
+    const d = +el.textContent;
+    if (d >= 0) return;
+    el.textContent = '過期';
+    el.closest('.row').classList.add('old');
+    el.closest('.row').querySelector('small').textContent = `已過期 ${-d} 天・不能吃就按 × 刪掉`;
+  });
+};
+
+// ===== 第 25 步：買回來的食材用自己的保存天數 =====
+// 第 6 步的「買好了，放進冰箱」會呼叫這裡
+function stockUp(name) {
+  const [days, place] = foodInfo(name);
+  const old = items.find((it) => it.name === name || kinds(it.name).join() === kinds(name).join());
+  if (old) old.exp = addDays(days);      // 已經有了：不重複新增，更新期限（和常用食材按鈕一樣）
+  else items.push({ name, exp: addDays(days), place });
+}
+
+// ===== 第 26 步：煮完只扣掉「用完了」的食材 =====
+const openRecipeOldDone = openRecipe;
+openRecipe = (r) => {
+  openRecipeOldDone(r);
+  if ($('#recipePage').hidden) return;   // 在飲食提醒按了取消，就不會打開
+  $('#done').textContent = '做好了！';
+  $('#done').onclick = () => {
+    const used = [...new Set(r.have.map((n) => find(n)).filter(Boolean))];
+    const gone = new Set();              // 被點選「用完了」的食材
+    const finish = () => {
+      logCooked(r, gone);                // 自動記到「我煮過的」（第 28 步）
+      items = items.filter((it) => !gone.has(it));
+      save(); refresh();
+      $('#recipePage').hidden = true;
+      go('cooked');
+    };
+    if (!used.length) { finish(); return; }
+
+    $('#done').outerHTML = `<div class="newbox" id="useUp">
+      <h3>哪些用完了？</h3>
+      <small>點一下選起來，沒選的會留在冰箱。</small>
+      <div class="chips">${used.map((it, i) => `<button class="chip" data-u="${i}">${it.name}</button>`).join('')}</div>
+      <button class="btn red" id="useUpOk">都還有剩</button>
+    </div>`;
+    $('#useUp').onclick = (e) => {
+      const it = used[e.target.dataset.u];
+      if (!it) return;
+      if (gone.has(it)) gone.delete(it); else gone.add(it);
+      e.target.classList.toggle('on', gone.has(it));
+      $('#useUpOk').textContent = gone.size ? `扣掉這 ${gone.size} 樣` : '都還有剩';
+    };
+    $('#useUpOk').onclick = finish;
+    $('#useUp').scrollIntoView({ block: 'center' });
+  };
+};
+
+// ===== 第 27 步：不吃的東西，連做法也檢查 =====
+WORDS.辣 = ['辣', '泡菜', '豆瓣醬'];       // 泡菜和豆瓣醬名字裡沒有「辣」，但通常會辣
+badIn = (r) => {
+  const words = bannedWords();
+  const inNeed = r.need.filter((n) => words.some((w) => n.includes(w)));
+  const inSteps = words.filter((w) => r.steps.join('').includes(w) && !inNeed.some((n) => n.includes(w)));
+  return [...new Set([...inNeed, ...inSteps])];
+};
+
+// ===== 第 28 步：煮完自動記錄，照片之後再補 =====
+// 每筆紀錄：{ name 菜名, date 日期, photo 照片（可以沒有）, saved 救了哪些快過期食材 }
+function logCooked(r, gone) {            // 第 26 步按下確定時會呼叫這裡
+  const saved = [...gone].filter((it) => daysLeft(it.exp) <= 2).map((it) => it.name);
+  cooked.unshift({ name: r.name, date: addDays(0), photo: null, saved });
+}
+
+// 照片太多、瀏覽器空間滿了的時候，跳提醒而不是整個壞掉
+const saveOrThrow = save;
+save = () => {
+  try { saveOrThrow(); return true; } catch {
+    alert('瀏覽器的空間滿了，這次沒有存到。先到「冰箱」最下面匯出備份，再刪掉幾張照片。');
+    return false;
+  }
+};
+
+const renderCookedDemo = renderCooked;
+renderCooked = () => {
+  if (!cooked.length) { renderCookedDemo(); return; }   // 還沒有紀錄：照舊顯示示範
+  $('#plates').innerHTML = cooked.map((c, i) => {
+    const src = c.photo || picFor(c.name);              // 沒照片就先放插圖，連插圖都沒有就放空盤子
+    const dish = src ? `<img src="${src}" alt="${c.name}">` : '<span class="blank"></span>';
+    return `<div class="plate ${c.photo ? '' : 'nopic'}">
+      ${c.photo ? dish : `<button class="addpic" data-i="${i}" aria-label="幫${c.name}補照片">${dish}<span>＋ 補照片</span></button>`}
+      <b>${c.name}</b>
+      ${c.date ? `<small>${c.date.slice(5).replace('-', '/')}</small>` : ''}
+      <button class="del" data-i="${i}" aria-label="刪除">×</button>
+    </div>`;
+  }).join('');
+};
+renders[renders.indexOf(renderCookedDemo)] = renderCooked;
+
+// 點盤子補照片
+$('#plates').insertAdjacentHTML('afterend', '<input type="file" accept="image/*" id="laterPhoto" hidden>');
+let photoFor = null;                     // 現在要幫哪一筆補照片
+$('#plates').addEventListener('click', (e) => {
+  const b = e.target.closest('.addpic');
+  if (!b) return;
+  photoFor = cooked[b.dataset.i];
+  $('#laterPhoto').click();
+});
+$('#laterPhoto').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  const target = photoFor;
+  e.target.value = '';                   // 清掉，下次選同一張照片也會有反應
+  if (!file || !target) return;
+  const img = new Image();
+  img.onload = () => {                   // 和第 7 步一樣：裁正方形、縮成 400×400
+    const size = Math.min(img.width, img.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 400;
+    canvas.getContext('2d').drawImage(img, (img.width - size) / 2, (img.height - size) / 2, size, size, 0, 0, 400, 400);
+    target.photo = canvas.toDataURL('image/jpeg', 0.8);
+    if (!save()) target.photo = null;
+    refresh();
+  };
+  img.onerror = () => alert('這張照片打不開，換一張試試');
+  img.src = URL.createObjectURL(file);
+});
+// 做好的菜會自動記錄了，原本的上傳按鈕留給「不在食譜裡的菜」
+$('#photoInput').parentElement.firstChild.textContent = '拍照新增其他菜';
+
+// ===== 第 29 步：剩食成果 =====
+$('#plates').insertAdjacentHTML('beforebegin', '<p id="stats" class="stats"></p>');
+renders.push(() => {
+  const month = addDays(0).slice(0, 7);  // 例如 2026-12
+  const list = cooked.filter((c) => (c.date || '').startsWith(month));
+  const saved = list.reduce((s, c) => s + (c.saved || []).length, 0);
+  $('#stats').innerHTML = !list.length ? '這個月還沒開伙，先去挑一道菜吧。'
+    : `這個月煮了 <b>${list.length}</b> 道` + (saved ? `，救了 <b>${saved}</b> 樣快過期的食材` : '');
+});
+
+// ===== 第 30 步：購物清單可以刪除單項 =====
+const renderShopNoDel = renderShop;
+renderShop = () => {
+  renderShopNoDel();
+  document.querySelectorAll('#shopList .row').forEach((row, i) =>
+    row.insertAdjacentHTML('beforeend', `<button type="button" class="del" data-del="${i}" aria-label="刪除">×</button>`));
+};
+renders[renders.indexOf(renderShopNoDel)] = renderShop;
+$('#shopList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-del]');
+  if (!b) return;
+  e.preventDefault();
+  shop.splice(b.dataset.del, 1);
+  save(); refresh();
+});
+
+// ===== 第 31 步：備份（匯出、匯入）=====
+$('#fridge').insertAdjacentHTML('beforeend', `
+  <div class="backup">
+    <h3>備份資料</h3>
+    <small>冰箱、清單和照片只存在這個瀏覽器裡。換手機或清除瀏覽紀錄之前，先匯出一份。</small>
+    <div class="chips">
+      <button class="btn" id="exportBtn">匯出備份</button>
+      <label class="btn">匯入備份<input type="file" id="importInput" accept=".json,application/json" hidden></label>
+    </div>
+  </div>`);
+
+$('#exportBtn').onclick = () => {
+  const text = JSON.stringify({ app: 'one-more-plate', date: addDays(0), items, shop, cooked, prefs, favs });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = `one-more-plate-${addDays(0)}.json`;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+
+// 檢查備份檔的內容，格式不對就回傳 null，不會動到現在的資料
+function readBackup(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { return null; }
+  if (!d || d.app !== 'one-more-plate' || ![d.items, d.shop, d.cooked, d.favs].every(Array.isArray)) return null;
+  const clean = (s) => String(s).replace(/[<>"&]/g, '');   // 拿掉會弄壞網頁的符號
+  const isDate = (s) => /^\d{4}-\d\d-\d\d$/.test(s);
+  if (!d.items.every((x) => x && x.name && isDate(x.exp)) || ![...d.shop, ...d.cooked].every((x) => x && x.name)) return null;
+  const items = d.items.map((x) => ({ name: clean(x.name), exp: x.exp, place: PLACES.includes(x.place) ? x.place : foodInfo(x.name)[1] }));
+  return {
+    items,
+    shop: d.shop.map((x) => ({ name: clean(x.name), done: !!x.done })),
+    cooked: d.cooked.map((x) => ({
+      name: clean(x.name), date: isDate(x.date) ? x.date : undefined,
+      photo: /^data:image\/[a-z]+;base64,[\w+/=]+$/.test(x.photo) ? x.photo : null,
+      saved: Array.isArray(x.saved) ? x.saved.map(clean) : [],
+    })),
+    prefs: d.prefs && MEATS.includes(d.prefs.meat) && Array.isArray(d.prefs.avoid)
+      ? { meat: d.prefs.meat, avoid: d.prefs.avoid.filter((a) => AVOIDS.includes(a)) } : null,
+    favs: d.favs.map(clean),
+    known: items.map((x) => x.name), fresh: [],            // 匯入的食材不算「新東西」
+  };
+}
+$('#importInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const data = readBackup(await file.text());
+  if (!data) { alert('這不是 One More Plate 的備份檔，資料沒有變動。'); return; }
+  if (!confirm(`備份裡有 ${data.items.length} 樣食材、${data.cooked.length} 道煮過的菜。\n匯入後會取代現在的資料，要繼續嗎？`)) return;
+  const before = Object.keys(data).map((k) => [k, localStorage.getItem(k)]);
+  try {
+    Object.entries(data).forEach(([k, v]) => localStorage.setItem(k, JSON.stringify(v)));
+  } catch {                              // 空間不夠：全部還原成匯入前
+    Object.keys(data).forEach((k) => localStorage.removeItem(k));
+    before.forEach(([k, v]) => { if (v !== null) localStorage.setItem(k, v); });
+    alert('瀏覽器的空間不夠，沒有匯入，資料維持原樣。');
+    return;
+  }
+  location.reload();
+});
+
+// ===== 第 32 步：每道菜的份量、調味料和詳細步驟 =====
+// 全部都是 1 人份
+// 格式：菜名: [份量, 分鐘, '食材用量（順序和 need 一樣，用 | 隔開）', '調味料 用量 | 調味料 用量', [步驟]]
+// 調味料當作家裡都有，所以不放進 need，也不會出現「要買」
+Object.assign(FOOD, { 塔皮: [30, '冷凍', '主食'], 濃縮咖啡: [30, '常溫', '其他'] });
+const setNeed = (name, need) => { BOOK.find((r) => r.name === name).need = need; };
+setNeed('味噌豆腐湯', ['嫩豆腐', '海帶芽', '青蔥']);            // 味噌改算調味料
+setNeed('麝香葡萄塔', ['麝香葡萄', '鮮奶油', '塔皮']);          // 這兩樣不是調味料，要列出來
+setNeed('焦糖冰拿鐵', ['鮮奶', '濃縮咖啡']);
+WORDS.海鮮.push('蠔油');
+
+const DETAIL = {
+  // ----- 正餐：湯 -----
+  菠菜豆腐蛋花湯: ['1 人份', 15, '50 克（約 1/4 把）|100 克（約 1/3 盒）|1 顆|1/2 根', '水 400 毫升|鹽 1/2 小匙|白胡椒粉 少許|香油 1/2 小匙', [
+    '菠菜洗淨切 4 公分段，豆腐切 2 公分丁，青蔥切蔥花，雞蛋打散。',
+    '湯鍋加水煮滾，放入豆腐，轉中火煮 3 分鐘。',
+    '加入菠菜煮 1 分鐘，煮到葉子變軟。',
+    '轉小火，蛋液沿著筷子慢慢淋入，等 10 秒凝固後再輕輕推開。',
+    '加鹽、白胡椒粉調味，關火後滴香油、撒蔥花。']],
+  番茄蛋花湯: ['1 人份', 15, '1 顆（約 150 克）|1 顆|1/2 根', '油 1/2 大匙|水 400 毫升|鹽 1/2 小匙|糖 1/4 小匙|香油 1/2 小匙', [
+    '番茄切塊，雞蛋打散，青蔥切蔥花。',
+    '鍋中放油開中火，下番茄炒 3 分鐘，炒到變軟出汁。',
+    '加水煮滾，轉小火煮 5 分鐘，加鹽和糖調味。',
+    '蛋液繞圈慢慢淋入，等 10 秒凝固後輕輕推開。',
+    '關火，滴香油、撒蔥花。']],
+  香菇雞湯: ['1 人份', 50, '200 克（帶骨更香）|3 朵|3 片', '水 600 毫升|米酒 1 大匙|鹽 3/4 小匙', [
+    '雞腿肉切大塊，冷水下鍋煮滾，煮到浮出泡沫後撈起，用溫水沖乾淨。',
+    '香菇去蒂，大朵的對切。',
+    '湯鍋放入雞肉、香菇、薑片、水和米酒，大火煮滾。',
+    '轉小火，鍋蓋留一點縫，煮 30 分鐘，煮到雞肉用筷子能輕鬆刺穿。',
+    '撈掉浮油，加鹽調味。']],
+  玉米濃湯: ['1 人份', 30, '1 根|100 毫升|1/4 顆|1/2 顆（約 80 克）', '油 1 小匙|水 200 毫升|鹽 1/4 小匙|黑胡椒 少許', [
+    '玉米削下玉米粒，洋蔥、馬鈴薯去皮切小丁。',
+    '鍋中放油開中火，洋蔥炒 3 分鐘到透明，加馬鈴薯再炒 2 分鐘。',
+    '加水和玉米粒，煮滾後轉小火蓋鍋蓋煮 15 分鐘，煮到馬鈴薯能輕鬆壓碎。',
+    '留 {3 大匙}的料，其他稍微放涼後用果汁機打到滑順，再倒回鍋中。',
+    '加入鮮奶和留下的料，小火加熱到冒小泡就好，不要煮滾。',
+    '加鹽和黑胡椒調味。']],
+  大醬湯: ['1 人份', 20, '150 克（約 1/2 盒）|1/4 條|1/4 顆|1/2 根', '水 350 毫升|韓式大醬 1 大匙|蒜泥 1/2 小匙', [
+    '豆腐切厚片，櫛瓜切半圓片，洋蔥切塊，青蔥切蔥花。',
+    '湯鍋加水煮滾，用湯勺把大醬化開拌進去，再加蒜泥。',
+    '放入洋蔥和櫛瓜，中火煮 5 分鐘。',
+    '放入豆腐再煮 3 分鐘。',
+    '先試味道，太鹹就加一點水，最後撒蔥花。']],
+  味噌豆腐湯: ['1 人份', 10, '100 克（約 1/3 盒）|1 小匙（乾）|1/2 根', '水 300 毫升|味噌 1 大匙|柴魚粉 1/4 小匙', [
+    '豆腐切小丁，青蔥切蔥花。',
+    '湯鍋加水和柴魚粉煮滾，放入豆腐和海帶芽，中火煮 2 分鐘。',
+    '轉小火，味噌放在湯勺裡，用一點熱湯化開再拌進鍋中。',
+    '看到鍋邊冒小泡就關火，不要煮滾，香氣才會留著。',
+    '撒上蔥花。']],
+  鮮肉餛飩湯: ['1 人份', 25, '10 張|100 克|1 根', '醬油 1/2 大匙|香油 1 小匙|白胡椒粉 少許|鹽 1/2 小匙|水 400 毫升', [
+    '青蔥切蔥花，留一半最後撒。',
+    '絞肉加醬油、一半的香油、白胡椒粉、{1 大匙}冷水和一半蔥花，朝同一方向攪到有黏性。',
+    '餛飩皮放 1 小匙肉餡，邊緣沾水，對折後把兩角捏緊。',
+    '另外煮一鍋滾水，下餛飩輕輕推開，浮起後再煮 2 到 3 分鐘，切開一顆確認肉餡全熟。',
+    '同時把 {400 毫升}的水煮滾，加鹽和剩下的香油做成湯底。',
+    '餛飩撈進碗裡，倒入湯底，撒蔥花。']],
+  泰式酸辣蝦湯: ['1 人份', 20, '100 克|2 朵|1/2 顆|1/2 顆', '水 350 毫升|泰式酸辣醬 1 大匙|魚露 1/2 大匙|糖 1/2 小匙|薑片 2 片|香菜 少許', [
+    '蝦仁退冰擦乾，香菇切片，番茄切塊，檸檬擠汁。',
+    '湯鍋加水和薑片煮滾，拌入泰式酸辣醬。',
+    '放入番茄和香菇，中火煮 5 分鐘。',
+    '下蝦仁煮 2 到 3 分鐘，煮到完全變紅、捲起來。',
+    '加魚露和糖調味，關火後才加檸檬汁，酸味比較香。',
+    '撒上香菜，不吃香菜可以不放。']],
+
+  // ----- 正餐：蔬菜和蛋 -----
+  番茄炒蛋: ['1 人份', 15, '1 顆（約 150 克）|2 顆|1/8 顆|1/2 根', '油 1 大匙|鹽 1/4 小匙|糖 1/2 小匙|番茄醬 1/2 大匙|水 2 大匙', [
+    '番茄切塊，洋蔥切絲，青蔥切蔥花，雞蛋加一小撮鹽打散。',
+    '鍋中放一半的油開中大火，倒入蛋液，炒到半熟就先盛起。',
+    '同一鍋放剩下的油，洋蔥炒 2 分鐘到變軟。',
+    '下番茄炒 3 分鐘到出汁，加番茄醬、糖、剩下的鹽和水，煮 2 分鐘。',
+    '蛋倒回鍋中，輕輕拌 30 秒讓蛋吸到醬汁，撒蔥花起鍋。']],
+  蒜炒菠菜: ['1 人份', 8, '125 克（約 1/2 把）|2 瓣', '油 1/2 大匙|米酒 1/2 大匙|鹽 1/4 小匙', [
+    '菠菜洗淨切 5 公分段，梗和葉分開，蒜頭切片。',
+    '鍋中放油開中火，蒜片炒到邊緣微黃。',
+    '轉大火，先下菠菜梗炒 30 秒，再下葉子。',
+    '淋米酒，快炒 1 分鐘到葉子變軟。',
+    '加鹽拌勻，馬上起鍋。']],
+  蒜炒高麗菜: ['1 人份', 10, '150 克（約 1/8 顆）|2 瓣', '油 1/2 大匙|水 2 大匙|鹽 1/4 小匙', [
+    '高麗菜用手撕成大片，洗淨瀝乾，蒜頭拍碎。',
+    '鍋中放油開中火，蒜頭爆香 30 秒。',
+    '轉大火，下高麗菜翻炒 1 分鐘。',
+    '沿著鍋邊加水，蓋鍋蓋燜 1 分鐘。',
+    '開蓋加鹽，再炒 30 秒，菜葉變軟但還有脆度就起鍋。']],
+  炒地瓜葉: ['1 人份', 8, '125 克（約 1/2 把）|2 瓣', '油 1/2 大匙|水 1 大匙|鹽 1/4 小匙', [
+    '地瓜葉洗淨，折掉粗硬的梗，蒜頭切末。',
+    '鍋中放油開中火，蒜末爆香 20 秒。',
+    '轉大火，下地瓜葉和水，快炒 1 到 2 分鐘。',
+    '葉子變軟、顏色變深綠後加鹽拌勻，馬上起鍋。']],
+  涼拌小黃瓜: ['1 人份', 15, '1 條（約 120 克）|1 瓣', '鹽 1/4 小匙|白醋 1/2 大匙|糖 1/2 大匙|香油 1/2 小匙', [
+    '小黃瓜洗淨切掉頭尾，用刀背拍裂，切 3 公分段。',
+    '加鹽抓勻，靜置 10 分鐘，把出來的水倒掉。',
+    '蒜頭切末，和白醋、糖、香油調成醬汁。',
+    '小黃瓜和醬汁拌勻就能吃，冰 30 分鐘會更入味。']],
+  田園沙拉: ['1 人份', 10, '80 克|1/2 顆|1/2 條', '橄欖油 1 大匙|檸檬汁 1/2 大匙|蜂蜜 1/2 小匙|鹽 1 小撮|黑胡椒 少許', [
+    '生菜洗淨撕成一口大小，泡冰水 5 分鐘變脆，再把水完全瀝乾。',
+    '番茄切塊，小黃瓜切薄片。',
+    '橄欖油、檸檬汁、蜂蜜、鹽和黑胡椒攪拌均勻，做成醬汁。',
+    '蔬菜放進大碗，要吃之前再淋醬汁拌勻，才不會出水。']],
+  荷包蛋: ['1 人份', 5, '2 顆', '油 1 大匙|鹽 少許|黑胡椒 少許', [
+    '平底鍋放油開中火，熱 1 分鐘。',
+    '雞蛋先打在小碗裡，再輕輕滑進鍋中。',
+    '轉小火煎 2 到 3 分鐘，蛋白凝固、邊緣微焦，蛋黃就是半熟。',
+    '想吃全熟就翻面，再煎 1 分鐘。',
+    '撒上鹽和黑胡椒。']],
+  歐姆蛋: ['1 人份', 12, '3 顆|2 大匙|1/4 顆|1 片', '油 1 大匙|鹽 1/4 小匙|黑胡椒 少許', [
+    '洋蔥切小丁，用一半的油中火炒 3 分鐘到變軟，先盛起。',
+    '雞蛋加鮮奶、鹽和黑胡椒打勻。',
+    '平底鍋擦乾淨，放剩下的油開中小火，倒入蛋液。',
+    '用筷子從外往內輕輕推，推到七分熟，讓底部靜置 20 秒。',
+    '洋蔥和起司放在半邊，對折後再煎 30 秒，起司融化就起鍋。']],
+  蝦仁炒蛋: ['1 人份', 12, '80 克|2 顆|1/2 根', '油 1 大匙|鹽 1/4 小匙|米酒 1/2 大匙|白胡椒粉 少許', [
+    '蝦仁退冰後擦乾，用米酒、白胡椒粉和一小撮鹽抓醃 5 分鐘。',
+    '青蔥切蔥花，雞蛋加剩下的鹽和蔥花打散。',
+    '鍋中放一半的油開中火，蝦仁炒 2 分鐘到完全變紅，盛起。',
+    '放剩下的油開中大火，倒入蛋液，邊緣凝固後把蝦仁放回去。',
+    '輕輕推炒 30 秒，蛋液凝固、還嫩嫩的就起鍋。']],
+
+  // ----- 正餐：飯和麵 -----
+  蛋炒飯: ['1 人份', 12, '1 碗（約 200 克，隔夜飯更好炒）|1 顆|1 根', '油 1 大匙|醬油 1/2 大匙|鹽 1 小撮|白胡椒粉 少許', [
+    '白飯先用飯匙撥鬆，雞蛋打散，青蔥切蔥花。',
+    '鍋中放油開中大火，倒入蛋液，半熟時馬上下白飯。',
+    '用鍋鏟壓散飯粒，炒 3 分鐘到粒粒分明。',
+    '醬油沿著鍋邊淋下，加鹽和白胡椒粉炒勻。',
+    '撒蔥花再炒 20 秒，起鍋。']],
+  親子丼: ['1 人份', 20, '130 克|1/4 顆|2 顆|1 碗', '醬油 1 大匙|味醂 1 大匙|糖 1/2 小匙|水 60 毫升', [
+    '雞腿肉切一口大小，洋蔥切絲，雞蛋大略打散，不用打勻。',
+    '小平底鍋放醬油、味醂、糖、水和洋蔥，中火煮 3 分鐘。',
+    '放入雞腿肉，蓋鍋蓋煮 6 到 7 分鐘，中間翻面一次，切開確認沒有粉紅色。',
+    '蛋液先倒三分之二，煮 30 秒，再倒剩下的。',
+    '蓋鍋蓋燜 1 分鐘，蛋液凝固但還嫩就關火。',
+    '連湯汁一起鋪在白飯上。']],
+  石鍋拌飯: ['1 人份', 30, '1 碗|1 顆|50 克|50 克|1/4 根|80 克', '油 1/2 大匙|香油 1/2 大匙|醬油 1/2 大匙|糖 1/2 小匙|鹽 1/4 小匙|韓式辣醬 1 大匙', [
+    '紅蘿蔔切絲，菠菜切段，豆芽菜洗淨。',
+    '煮一鍋滾水，菠菜燙 30 秒、豆芽菜燙 1 分鐘，擠乾後各拌一點鹽和香油。',
+    '鍋中放一半的油，紅蘿蔔絲炒 2 分鐘到變軟，盛起。',
+    '同一鍋下絞肉炒到全熟，加醬油和糖炒到收乾，盛起。',
+    '用剩下的油煎 {1 顆}荷包蛋。',
+    '石鍋或平底鍋抹香油，鋪白飯，小火加熱 3 到 5 分鐘，聽到滋滋聲、底部有鍋巴。',
+    '把配料圍一圈，放上荷包蛋和韓式辣醬，拌勻再吃。']],
+  肉絲炒麵: ['1 人份', 20, '100 克（乾麵）|80 克|80 克|1/4 根', '油 1/2 大匙|醬油 1 大匙|太白粉 1/2 小匙|糖 1/4 小匙|水 2 大匙|白胡椒粉 少許', [
+    '豬肉切絲，用一半的醬油和太白粉抓醃 5 分鐘，紅蘿蔔和高麗菜切絲。',
+    '麵條照包裝時間少煮 1 分鐘，撈起瀝乾。',
+    '鍋中放油開中大火，肉絲炒 2 分鐘到變色。',
+    '加紅蘿蔔和高麗菜炒 2 分鐘到變軟。',
+    '下麵條、剩下的醬油、糖和水，拌炒 2 分鐘到湯汁收乾。',
+    '撒白胡椒粉起鍋。']],
+
+  // ----- 正餐：豬肉和豆腐 -----
+  青椒炒肉絲: ['1 人份', 18, '1 顆|100 克|1 瓣', '油 1 大匙|醬油 1/2 大匙|米酒 1/2 大匙|太白粉 1/2 小匙|鹽 1 小撮', [
+    '豬肉片切絲，用醬油、米酒、太白粉抓勻，醃 10 分鐘。',
+    '青椒去籽切絲，蒜頭切片。',
+    '鍋中放一半的油開中大火，肉絲炒 2 分鐘到變色，盛起。',
+    '放剩下的油，蒜片爆香，下青椒炒 2 分鐘。',
+    '肉絲倒回鍋中，加鹽，大火拌炒 1 分鐘。']],
+  家常豆腐: ['1 人份', 20, '150 克（約 1/2 塊）|50 克|1/4 根|1/2 根', '油 1 大匙|醬油 1 大匙|糖 1/2 小匙|水 60 毫升|太白粉 1/2 小匙', [
+    '豆腐切 1 公分厚片，用紙巾吸乾水分。紅蘿蔔切薄片，青蔥切段。',
+    '鍋中放油開中火，豆腐每面煎 3 分鐘到金黃，盛起。',
+    '同一鍋下肉片炒到變色，加紅蘿蔔炒 1 分鐘。',
+    '豆腐放回鍋中，加醬油、糖和水，中火燒 3 分鐘。',
+    '太白粉加 {2 小匙}水調勻，倒入鍋中煮到醬汁變稠，撒上蔥段。']],
+  馬鈴薯燉肉: ['1 人份', 40, '1 顆（約 150 克）|1/3 根|1/3 顆|100 克', '油 1 小匙|醬油 1 大匙|味醂 2 小匙|糖 1 小匙|水 200 毫升', [
+    '馬鈴薯、紅蘿蔔去皮切滾刀塊，馬鈴薯泡水 5 分鐘，洋蔥切粗絲。',
+    '鍋中放油開中火，洋蔥炒 3 分鐘，加肉片炒到變色。',
+    '下馬鈴薯和紅蘿蔔，拌炒 2 分鐘。',
+    '加水煮滾，撈掉浮沫，加醬油、味醂和糖。',
+    '轉小火蓋鍋蓋燉 20 分鐘，煮到馬鈴薯能用筷子刺穿。',
+    '開蓋轉中火收汁 3 分鐘，關火放一下會更入味。']],
+  魚香茄子: ['1 人份', 20, '1 條（約 150 克）|80 克|2 瓣', '油 1.5 大匙|豆瓣醬 1/2 大匙|醬油 1/2 大匙|白醋 1/2 大匙|糖 1/2 大匙|水 40 毫升', [
+    '茄子切 5 公分長條，蒜頭切末。',
+    '鍋中放 {1 大匙}油開中大火，茄子皮朝下煎，共 5 分鐘到變軟，盛起。',
+    '放剩下的油，絞肉炒到全熟、出油。',
+    '加蒜末和豆瓣醬，小火炒 1 分鐘到油變紅。',
+    '加醬油、糖和水煮滾，放回茄子燒 2 分鐘。',
+    '最後沿著鍋邊淋白醋，拌勻起鍋。']],
+  泡菜燉豬肉: ['1 人份', 25, '100 克|100 克|1/4 顆|1/2 根', '油 1/2 小匙|醬油 1/2 小匙|糖 1/2 小匙|水 250 毫升', [
+    '泡菜切小段，洋蔥切絲，青蔥切段。',
+    '湯鍋放油開中火，豬肉片炒到變色、出油。',
+    '加泡菜和洋蔥炒 3 分鐘，炒出香味。',
+    '加水、醬油和糖煮滾，轉小火燉 12 分鐘。',
+    '先試味道，泡菜本身有鹹味，不夠再加醬油，最後撒蔥段。']],
+  紅燒肉: ['1 人份', 80, '200 克|2 片|1 根', '油 1 小匙|冰糖 2 小匙|醬油 1.5 大匙|米酒 1.5 大匙|水 300 毫升', [
+    '五花肉切 3 公分塊，冷水下鍋煮滾 3 分鐘，撈起洗淨擦乾，青蔥切段。',
+    '小鍋放油和冰糖，小火慢慢炒到變成琥珀色。會噴油，離遠一點。',
+    '馬上下五花肉翻炒，讓每一面都上色。',
+    '加薑片、蔥段、醬油、米酒和水，水要剛好蓋過肉。',
+    '煮滾後轉小火，蓋鍋蓋燉 50 到 60 分鐘，煮到筷子能輕鬆刺穿。中途水太少就補一點熱水。',
+    '開蓋轉中大火收汁，煮到醬汁濃稠、包住肉塊。']],
+  炸春捲: ['1 人份（4 條）', 30, '4 張|100 克|80 克|1/4 根', '醬油 1/2 大匙|鹽 1 小撮|白胡椒粉 少許|太白粉 1/2 小匙|麵粉 1/2 大匙|油 適量（炸用）', [
+    '高麗菜、紅蘿蔔切細絲，春捲皮退冰。',
+    '鍋中放一點油，絞肉炒到全熟，加蔬菜絲炒軟，加醬油、鹽和白胡椒粉。',
+    '太白粉加 {2 小匙}水調勻，倒入收乾湯汁，把餡料完全放涼。',
+    '麵粉加 {1/2 大匙}水調成麵糊。春捲皮放 2 大匙餡料，兩側折入後捲緊，用麵糊黏住收口。',
+    '油燒到中溫（筷子放入會冒小泡），炸 4 到 5 分鐘到金黃，撈起瀝油。',
+    '用氣炸鍋的話，表面刷油，200 度炸 10 到 12 分鐘，中間翻面一次。']],
+  煎餃: ['1 人份', 15, '10 顆（不用退冰）', '油 2 小匙|水 100 毫升|醬油 1/2 大匙|白醋 1/2 大匙', [
+    '小平底鍋放油開中火，水餃直接從冷凍庫拿出來，平的那面朝下排好。',
+    '煎 2 分鐘到底部微黃。',
+    '倒入水，馬上蓋鍋蓋，中火燜 8 分鐘。小心熱油遇水會噴。',
+    '水快乾時開蓋，再煎 2 分鐘到底部酥脆，剝開一顆確認內餡熱透。',
+    '醬油和白醋調成沾醬。']],
+  金針菇培根捲: ['1 人份（4 捲）', 20, '1/2 包（約 100 克）|4 片', '黑胡椒 少許', [
+    '金針菇切掉根部，沖洗後擦乾，分成 {4 小把}。',
+    '每一把用 1 片培根捲緊，收口用牙籤固定。',
+    '平底鍋不用放油，收口朝下排好，中火煎 3 分鐘。',
+    '翻面慢慢煎 6 到 8 分鐘，煎到培根四面焦香、金針菇變軟。',
+    '撒黑胡椒，吃之前記得拿掉牙籤。']],
+  熱狗堡: ['1 人份', 12, '1 根|1 個|30 克', '油 1/2 小匙|番茄醬 1 大匙|黃芥末 1/2 大匙', [
+    '高麗菜切細絲，泡冰水 5 分鐘再瀝乾。',
+    '熱狗表面劃幾刀，平底鍋放油開中火，煎 5 分鐘到表面微焦、裡面熱透。',
+    '麵包從中間切開，內側朝下在鍋裡烤 1 分鐘。',
+    '麵包鋪高麗菜絲，放上熱狗，擠番茄醬和黃芥末。']],
+  起司熱狗: ['1 人份（2 支）', 25, '1 根|50 克|1 顆', '中筋麵粉 60 克|糖 1/2 大匙|泡打粉 1/2 小匙|鹽 1 小撮|水 20 毫升|麵包粉 1/2 杯|油 適量（炸用）|番茄醬 適量', [
+    '熱狗對切，起司切成一樣粗的長條，擦乾後一起插在竹籤上，起司在上面，冷凍 10 分鐘。',
+    '麵粉、糖、泡打粉、鹽、雞蛋和水拌成濃稠的麵糊。',
+    '竹籤串均勻裹上麵糊，起司要完全包住才不會爆漿，再滾上麵包粉。',
+    '油燒到中溫（約 170 度），炸 3 到 4 分鐘，邊炸邊轉到金黃。',
+    '瀝油後放 1 分鐘再吃，起司很燙，最後淋番茄醬。']],
+
+  // ----- 正餐：雞肉、牛肉、海鮮 -----
+  三杯雞: ['1 人份', 30, '200 克|4 片|4 瓣|1 小把', '麻油 1 大匙|醬油 1 大匙|米酒 1 大匙|糖 1 小匙|水 3 大匙', [
+    '雞腿肉切塊擦乾，蒜頭去皮，九層塔洗淨摘葉。',
+    '鍋中放麻油開小火，薑片煸 5 分鐘到邊緣捲起。火不要大，麻油會變苦。',
+    '轉中火，下雞腿肉煎 5 分鐘到表面金黃，加蒜頭炒 1 分鐘。',
+    '加醬油、米酒、糖和水，煮滾後轉小火，蓋鍋蓋燜 8 到 10 分鐘，切開確認肉全熟。',
+    '開蓋轉大火收汁，煮到醬汁濃稠。',
+    '關火，放九層塔拌 10 秒。']],
+  洋蔥炒牛肉: ['1 人份', 18, '1/2 顆|120 克|1 根', '油 1 大匙|醬油 1 大匙|米酒 1/2 大匙|太白粉 1/2 小匙|糖 1/4 小匙|黑胡椒 少許', [
+    '牛肉用一半的醬油、米酒和太白粉抓勻，醃 10 分鐘。',
+    '洋蔥切絲，青蔥切段。',
+    '鍋中放一半的油開大火，牛肉炒 1 分鐘，八分熟就盛起。',
+    '放剩下的油轉中火，洋蔥炒 4 分鐘到半透明。',
+    '牛肉倒回鍋中，加剩下的醬油、糖和黑胡椒，大火炒 1 分鐘。',
+    '撒蔥段拌勻起鍋。']],
+  煎牛排: ['1 人份', 20, '1 塊（每塊約 200 克、2 公分厚）|15 克|2 瓣', '油 1/2 大匙|鹽 1/2 小匙|黑胡椒 1/4 小匙', [
+    '牛排提早 30 分鐘拿出冰箱，煎之前用紙巾擦乾，兩面撒鹽和黑胡椒。',
+    '平底鍋開大火燒熱，放油，牛排下鍋後先不要動，煎 2 分鐘。',
+    '翻面再煎 2 分鐘，側面也各煎 20 秒。',
+    '轉中火，放奶油和拍碎的蒜頭，把融化的奶油一直淋在肉上，約 1 分鐘。',
+    '這樣大約是五分熟，想要更熟就每面多煎 1 到 2 分鐘。',
+    '起鍋靜置 5 分鐘再切，肉汁才不會流光。']],
+  蔬菜燉牛肉: ['1 人份', 100, '200 克|1 顆（小）|1/3 根|1/3 顆', '油 2 小匙|番茄醬 1 大匙|醬油 2 小匙|水 500 毫升|鹽 1/4 小匙|黑胡椒 1/4 小匙', [
+    '牛肉擦乾，撒一半的鹽和黑胡椒。洋蔥切塊，馬鈴薯、紅蘿蔔去皮切大塊。',
+    '湯鍋放油開中大火，牛肉每面煎到焦褐色，約 6 分鐘，盛起。',
+    '同一鍋下洋蔥炒 4 分鐘，加番茄醬炒 1 分鐘。',
+    '牛肉放回鍋中，加水和醬油煮滾，撈掉浮沫，蓋鍋蓋小火燉 60 分鐘，中途水太少就補熱水。',
+    '加馬鈴薯和紅蘿蔔，再燉 20 分鐘到全部變軟。',
+    '加剩下的鹽和黑胡椒調味，想要濃一點就開蓋多煮幾分鐘。']],
+  烤牛肉佐馬鈴薯: ['1 人份', 65, '1 塊（每塊約 250 克）|1 顆|3 瓣|15 克', '油 1 大匙|鹽 3/4 小匙|黑胡椒 1/4 小匙', [
+    '牛肉提早 30 分鐘拿出冰箱，擦乾，抹一半的鹽和黑胡椒。烤箱預熱 200 度。',
+    '馬鈴薯切塊，和帶皮蒜頭、一半的油、剩下的鹽拌勻，鋪在烤盤，先烤 20 分鐘。',
+    '平底鍋放剩下的油開大火，牛肉每面煎 1 到 2 分鐘到焦香。',
+    '牛肉放在馬鈴薯中間，放上切塊的奶油，再一起烤 12 到 15 分鐘。',
+    '有溫度計的話，中心 60 度大約是五分熟，想要全熟就烤到 70 度。',
+    '取出牛肉蓋鋁箔紙，靜置 10 分鐘再切片。馬鈴薯不夠焦可以繼續烤。']],
+  奶油檸檬鮭魚: ['1 人份', 15, '1 片（約 180 克）|15 克|1/4 顆', '油 1/2 大匙|鹽 1/4 小匙|黑胡椒 少許', [
+    '鮭魚用紙巾擦乾，兩面撒鹽和黑胡椒。檸檬切 {1 片}薄片，其他擠汁。',
+    '平底鍋放油開中火，鮭魚皮朝下，用鍋鏟輕壓 10 秒，煎 4 分鐘到皮酥脆。',
+    '翻面煎 3 分鐘，中間最厚的地方變成不透明就是熟了。',
+    '轉小火，放奶油和檸檬片，把融化的奶油淋在魚上約 1 分鐘。',
+    '關火，淋檸檬汁。']],
+
+  // ----- 正餐：餅和麵包 -----
+  起司菠菜烤吐司: ['1 人份', 12, '2 片|2 片|50 克|10 克', '鹽 少許|黑胡椒 少許', [
+    '菠菜用滾水燙 30 秒，沖冷水後用力擠乾，切碎，加鹽和黑胡椒拌勻。',
+    '吐司依序放 1 片起司、菠菜、1 片起司，蓋上另一片吐司。',
+    '吐司外側兩面抹上奶油。',
+    '平底鍋開小火，用鍋鏟輕壓，每面煎 3 分鐘，煎到金黃、起司融化。',
+    '放 1 分鐘再對切。']],
+  瑪格麗特披薩: ['1 人份', 20, '1 張（約 6 吋）|1/2 顆|60 克|5 片葉子', '番茄醬 1.5 大匙|橄欖油 1/2 大匙|鹽 少許|黑胡椒 少許', [
+    '烤箱預熱 220 度，烤盤一起放進去加熱。',
+    '番茄切薄片，用紙巾吸乾水分，起司撕小塊。',
+    '餅皮抹番茄醬，邊緣留 1 公分，鋪上番茄片和起司，撒鹽和黑胡椒。',
+    '放進烤箱烤 8 到 10 分鐘，烤到邊緣金黃、起司冒泡。',
+    '出爐放上九層塔，淋橄欖油。']],
+  泡菜煎餅: ['1 人份', 20, '80 克|1 根|1 顆', '中筋麵粉 60 克|太白粉 1 大匙|泡菜汁 1 大匙|水 40 毫升|油 1.5 大匙|醬油 1/2 大匙|白醋 1/2 小匙', [
+    '泡菜切小片，青蔥切段。',
+    '麵粉、太白粉、雞蛋、泡菜汁和水拌勻，沒有大顆粒就好，再加泡菜和蔥段。',
+    '平底鍋放一半的油開中大火，倒入麵糊，攤成薄薄一片。',
+    '煎 4 分鐘到邊緣酥脆，翻面，沿著鍋邊加剩下的油。',
+    '再煎 3 到 4 分鐘，用鍋鏟壓一壓，兩面都金黃就起鍋。',
+    '切片，沾醬油和白醋調成的醬汁。']],
+
+  // ----- 甜點 -----
+  法式吐司佐香蕉: ['1 人份', 15, '2 片|1 顆|60 毫升|1/2 根', '糖 1/2 大匙|鹽 1 小撮|油 1/2 大匙|蜂蜜 適量', [
+    '雞蛋、鮮奶、糖和鹽打勻，倒進淺盤。',
+    '吐司放進蛋液，每面泡 1 分鐘，要吸飽但不要破掉。',
+    '平底鍋放油開中小火，每面煎 3 分鐘到金黃，中間不會濕濕的。',
+    '香蕉切片，放進鍋裡煎 1 分鐘到微焦。',
+    '香蕉鋪在吐司上，淋蜂蜜。']],
+  香蕉雞蛋小鬆餅: ['1 人份（約 6 片）', 15, '1 根（越熟越甜）|2 顆', '鹽 1 小撮|油 1 小匙|蜂蜜 適量', [
+    '香蕉用叉子壓成細泥。',
+    '加入雞蛋和鹽，攪拌到均勻。',
+    '平底鍋抹一層薄油，開小火，每片倒 2 大匙麵糊，不要做太大才好翻。',
+    '煎 2 到 3 分鐘，邊緣凝固後輕輕翻面，再煎 1 到 2 分鐘。',
+    '疊起來，淋蜂蜜。']],
+  烤地瓜: ['1 人份', 60, '1 條（約 250 克）', '', [
+    '地瓜刷洗乾淨、擦乾，不用削皮，用叉子刺幾個洞。',
+    '烤箱預熱 200 度，烤盤鋪烘焙紙，流出的糖蜜才好清。',
+    '放進烤箱烤 45 到 50 分鐘，中間翻面一次。',
+    '筷子能輕鬆刺到中心就是熟了，關火後在烤箱裡燜 10 分鐘，會更甜更軟。']],
+  優格燕麥杯: ['1 人份', 5, '150 克|40 克|1 根', '蜂蜜 1 小匙', [
+    '香蕉切片。',
+    '杯子先放一半的燕麥片，再倒一半的優格。',
+    '重複一層，最上面鋪香蕉片，淋蜂蜜。',
+    '馬上吃有嚼勁，冷藏一晚，燕麥會變軟。燕麥片要選即食的。']],
+  芒果優格冰: ['1 人份', 10, '1/2 顆（果肉約 120 克）|80 克', '蜂蜜 1/2 大匙', [
+    '前一天先把芒果去皮切丁，平鋪在袋子裡，冷凍至少 4 小時。',
+    '芒果丁退冰 5 分鐘，和優格、蜂蜜一起放進果汁機。',
+    '分段打到滑順，太硬打不動就多加 {1 大匙}優格。',
+    '馬上吃像霜淇淋，再冷凍 1 小時會更硬、可以挖球。']],
+  奶油煎蘋果: ['1 人份', 15, '1 顆|10 克', '糖 2 小匙|肉桂粉 少許|鹽 1 小撮', [
+    '蘋果去核，切 1 公分厚片，皮可以留著。',
+    '平底鍋開中小火融化奶油，鋪上蘋果，煎 4 分鐘。',
+    '翻面，撒糖和鹽，再煎 4 到 5 分鐘，煎到變軟、糖變成焦糖色。',
+    '撒肉桂粉，讓蘋果都裹上醬汁。']],
+  鮮奶蒸布丁: ['1 人份（1 杯）', 30, '130 毫升|1 顆', '糖 1 大匙|香草精 少許', [
+    '鮮奶加糖，小火加熱到糖融化、摸起來溫溫的就關火，不要煮滾。',
+    '雞蛋輕輕打散，不要打出泡沫，慢慢倒入鮮奶，邊倒邊攪，再加香草精。',
+    '過篩兩次，倒進耐熱杯，戳破表面的泡泡，蓋上鋁箔紙。',
+    '水滾後放進蒸鍋，轉小火，鍋蓋夾一支筷子留縫，蒸 15 到 18 分鐘。',
+    '輕輕搖晃，中間像果凍一樣晃動就是好了。',
+    '放涼後冷藏 2 小時以上再吃。']],
+  草莓蛋糕捲: ['1 人份（1 條小捲）', 55, '2 顆|100 毫升|5 顆', '低筋麵粉 30 克|糖 40 克|油 20 毫升|水 25 毫升', [
+    '烤箱預熱 180 度，小烤盤（約 20 公分）鋪烘焙紙。雞蛋把蛋白和蛋黃分開，碗裡不能有水或油。',
+    '蛋黃加油、水拌勻，篩入麵粉，拌到沒有粉粒。',
+    '蛋白打到起泡，分三次加 {30 克}的糖，打到拉起來有小彎鉤。',
+    '蛋白分三次加進蛋黃糊，由下往上輕輕翻拌。',
+    '倒進烤盤抹平，烤 10 到 12 分鐘，輕壓會彈回來就是好了，取出放到全涼。',
+    '鮮奶油加剩下的糖，打到不會流動，抹在蛋糕上，放一排草莓。',
+    '用烘焙紙帶著捲起來，包好冷藏 1 小時以上再切。']],
+  麝香葡萄塔: ['1 人份（2 個小塔）', 30, '7 顆|50 毫升|2 個（小塔皮，現成）', '糖 1/2 大匙|檸檬皮屑 少許', [
+    '塔皮照包裝說明烤到金黃，通常是 180 度烤 12 到 15 分鐘，取出放到全涼。',
+    '葡萄洗淨後完全擦乾，對切。',
+    '鮮奶油加糖，打發到能站起來，不要打過頭，再拌入檸檬皮屑。',
+    '鮮奶油擠進塔皮約八分滿，鋪上葡萄。',
+    '冷藏 20 分鐘會更好吃，當天吃完。']],
+
+  // ----- 飲料 -----
+  香蕉牛奶: ['1 人份（1 杯）', 5, '1 根|250 毫升', '蜂蜜 1 小匙', [
+    '香蕉剝皮切塊，先冷凍 30 分鐘會更濃更冰。',
+    '香蕉、鮮奶和蜂蜜放進果汁機，打 30 秒到滑順。',
+    '倒進杯子馬上喝，放久了會變色。']],
+  檸檬蜂蜜水: ['1 人份（1 杯）', 5, '1/2 顆', '蜂蜜 1.5 大匙|溫水 300 毫升', [
+    '檸檬擠汁，把籽濾掉。',
+    '杯子先放蜂蜜，倒入溫水攪到化開。水不要太燙，香氣才會留著。',
+    '加檸檬汁攪勻，先喝一口，再調整酸甜。',
+    '想喝冰的就放涼後加冰塊。']],
+  奇異果香蕉汁: ['1 人份（1 杯）', 5, '2 顆|1 根', '冷開水 150 毫升|蜂蜜 1 小匙', [
+    '奇異果去皮切塊，香蕉剝皮切塊。',
+    '全部材料和冷開水、蜂蜜放進果汁機，打 20 到 30 秒。不要打太久，奇異果籽打碎會變苦。',
+    '太濃就再加一點水，倒進杯子馬上喝。']],
+  蘋果牛奶: ['1 人份（1 杯）', 5, '1/2 顆|250 毫升', '蜂蜜 1 小匙', [
+    '蘋果洗淨去核，切小塊，皮可以留著。',
+    '蘋果、鮮奶和蜂蜜放進果汁機，打 1 分鐘到沒有顆粒。',
+    '不喜歡果渣可以過濾，做好馬上喝。']],
+  芒果牛奶: ['1 人份（1 杯）', 5, '1/2 顆（果肉約 150 克）|200 毫升', '蜂蜜 1 小匙|冰塊 5 顆', [
+    '芒果去皮去核，果肉切塊，留幾塊最後放。',
+    '芒果、鮮奶、蜂蜜和冰塊放進果汁機，打 40 秒到滑順。',
+    '倒進杯子，放上留下的芒果塊。']],
+  黑糖薑茶: ['1 人份（1 杯）', 20, '25 克（約 5 片）', '黑糖 2 大匙|水 350 毫升', [
+    '薑洗淨不用去皮，切薄片，用刀背拍一下。',
+    '小鍋放水和薑片，煮滾後轉小火煮 12 分鐘。',
+    '加黑糖攪到融化，再煮 2 分鐘。',
+    '濾掉薑片，趁熱喝。怕辣就少煮幾分鐘。']],
+  焦糖冰拿鐵: ['1 人份（1 杯）', 5, '180 毫升|1 份（約 30 到 40 毫升）', '焦糖醬 1.5 大匙|冰塊 1 杯', [
+    '杯子內側淋一圈焦糖醬，放滿冰塊。',
+    '倒入鮮奶到七分滿。',
+    '濃縮咖啡沿著冰塊慢慢倒，就會有漂亮的分層。',
+    '最上面再淋一點焦糖醬，喝之前攪拌均勻。']],
+};
+BOOK.forEach((r) => {                    // 把份量、調味料、新步驟放進每一道菜
+  const d = DETAIL[r.name];
+  if (!d) return;
+  const [serve, time, amount, sauce, steps] = d;
+  Object.assign(r, {
+    serve, time, steps, amount: amount.split('|'),
+    sauce: sauce ? sauce.split('|').map((s) => { const i = s.indexOf(' '); return [s.slice(0, i), s.slice(i + 1)]; }) : [],
+  });
+});
+
+// 不吃的東西：調味料也一起檢查（例如豆瓣醬、韓式辣醬、魚露）
+badIn = (r) => {
+  const words = bannedWords();
+  const names = [...r.need, ...(r.sauce || []).map(([n]) => n)].filter((n) => words.some((w) => n.includes(w)));
+  // 「怕辣」是在說薑茶的口感，不是有放辣的東西，先拿掉再檢查
+  const text = r.steps.join('').replaceAll('怕辣', '');
+  const inSteps = words.filter((w) => text.includes(w) && !names.some((n) => n.includes(w)));
+  return [...new Set([...names, ...inSteps])];
+};
+
+// ===== 第 33 步：份量可以用 －／＋ 調整，用量自動換算 =====
+let serves = load('serves', 1);          // 記住上次選的人數
+const MAX_SERVES = 8;
+
+function niceNumber(v) {                 // 0.5 → 1/2，1.5 → 1.5，1.333 → 1 又 1/3
+  const whole = Math.floor(v + 0.01);
+  const rest = v - whole;
+  if (rest < 0.02) return String(whole);
+  if (whole && Math.abs(rest - 0.5) < 0.02) return whole + '.5';
+  const [text] = [['1/8', 1 / 8], ['1/4', 1 / 4], ['1/3', 1 / 3], ['3/8', 3 / 8], ['1/2', 1 / 2], ['5/8', 5 / 8], ['2/3', 2 / 3], ['3/4', 3 / 4], ['7/8', 7 / 8]]
+    .sort((a, b) => Math.abs(a[1] - rest) - Math.abs(b[1] - rest))[0];
+  return whole ? `${whole} 又 ${text}` : text;
+}
+function scaleText(text, n) {            // 把文字裡的數字乘上人數
+  if (n === 1) return text;
+  return text.split(/(?=[（、])/).map((part) => part.includes('每') ? part   // 「每塊約 200 克」不用乘
+    : part.replace(/(\d+(?:\.\d+)?)(?:\/(\d+))?(\s*)(小匙|公分|吋)?/g, (all, a, b, space, unit) => {
+      if (unit === '公分' || unit === '吋') return all;                      // 厚度、尺寸不用乘
+      const v = (a / (b || 1)) * n;
+      if (unit === '小匙' && v >= 3 && v % 1.5 === 0) return `${niceNumber(v / 3)}${space}大匙`;   // 3 小匙 = 1 大匙
+      return niceNumber(v) + space + (unit || '');
+    })).join('');
+}
+
+const openRecipeOneServe = openRecipe;
+openRecipe = (r) => {
+  openRecipeOneServe(r);
+  if ($('#recipePage').hidden || !r.amount) return;
+  const box = $('#recipePage .facts div');
+  box.innerHTML = `<small>份量</small><span class="serve">
+    <button type="button" id="less" aria-label="減少一人份">－</button><b id="serveText" aria-live="polite"></b>
+    <button type="button" id="more" aria-label="增加一人份">＋</button></span>`;
+  $('#recipePage .facts').insertAdjacentHTML('afterend',
+    '<p class="serve-note" id="serveNote">份量變多時，鍋子要夠大或分批煮，時間也可能要加長，肉類記得確認熟透。</p>');
+
+  const lists = document.querySelectorAll('#recipePage .ings');
+  const paint = () => {
+    $('#serveText').textContent = scaleText(r.serve, serves);
+    $('#less').disabled = serves <= 1;
+    $('#more').disabled = serves >= MAX_SERVES;
+    $('#serveNote').hidden = serves === 1;
+    lists[0].querySelectorAll('.amt').forEach((el, i) => (el.textContent = scaleText(r.amount[i], serves)));
+    if (lists[1]) lists[1].querySelectorAll('.amt').forEach((el, i) => (el.textContent = scaleText(r.sauce[i][1], serves)));
+    // 步驟裡用 { } 包起來的用量才會換算，時間和溫度不會變
+    document.querySelectorAll('#recipePage .steps li').forEach((el, i) =>
+      (el.textContent = r.steps[i].replace(/\{(.+?)\}/g, (all, q) => scaleText(q, serves))));
+  };
+  const change = (d) => {
+    serves = Math.min(MAX_SERVES, Math.max(1, serves + d));
+    localStorage.setItem('serves', serves);
+    paint();
+  };
+  $('#less').onclick = () => change(-1);
+  $('#more').onclick = () => change(1);
+  paint();
+};
+
+// ===== 第 34 步：食材拍攝框 =====
+// 目前只會把照片顯示在框裡，不會儲存；自動辨識是未來要做的功能
+$('#quickMsg').insertAdjacentHTML('beforebegin', `
+  <label class="snap" id="snapFrame">
+    <input type="file" accept="image/*" id="snap" aria-label="拍下食材">
+    <span class="snap-hint"><svg viewBox="0 0 48 40" width="48" height="40" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 10h9l4-6h14l4 6h9v26H4z"/><circle cx="24" cy="22" r="8"/></svg>拍下食材</span>
+    <img id="snapPic" alt="剛拍的食材" hidden>
+    <span class="snap-soon">自動辨識 開發中</span>
+  </label>`);
+$('#snap').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';                   // 清掉，下次選同一張照片也會有反應
+  if (!file) return;
+  const pic = $('#snapPic');
+  const url = URL.createObjectURL(file);
+  pic.onload = () => { URL.revokeObjectURL(url); pic.hidden = false; };
+  pic.onerror = () => { pic.hidden = true; alert('這張照片打不開，換一張試試'); };
+  pic.src = url;
+});
 
 // 第 18 步：冰箱是空的，就先打開冰箱
 if (items.length === 0) go('fridge');
