@@ -1514,6 +1514,64 @@ $('#snap').addEventListener('change', (e) => {
   pic.src = url;
 });
 
+// ===== 第 35 步：整理冰箱（過期食材、示範食材）=====
+// ① 第一次打開的 10 樣示範食材做記號；使用者改過期限的，就當成是他自己的
+if (localStorage.getItem('items') === null) items.forEach((it) => (it.demo = it.exp));
+const isDemo = (it) => !!it.demo && it.demo === it.exp;
+items = items.filter((it) => !(isDemo(it) && expired(it)));   // 示範食材過期就自己消失，不會跳過期提醒
+
+// ② 冰箱最上面的提醒
+$('#fridgeList').insertAdjacentHTML('beforebegin', '<div id="tidy"></div>');
+let showOld = false;                     // 「已過期」有沒有打開
+renders.push(() => {
+  const old = items.filter(expired).length;
+  $('#tidy').innerHTML =
+    (items.some(isDemo) ? '<div class="tidy"><span>這些是示範食材</span><button class="btn" id="clearDemo">換成我的冰箱</button></div>' : '')
+    + (old ? `<div class="tidy old"><span>有 ${old} 樣過期了</span><button class="btn red" id="clearOld">全部清掉</button></div>` : '');
+
+  // ③ 過期的集中到最下面，收合起來
+  const rows = [...document.querySelectorAll('#fridgeList .row.old')];
+  if (rows.length) {
+    $('#fridgeList').insertAdjacentHTML('beforeend', `<details class="old-list" ${showOld ? 'open' : ''}><summary>已過期（${rows.length}）</summary><div></div></details>`);
+    $('.old-list').addEventListener('toggle', (e) => (showOld = e.target.open));
+    rows.forEach((row) => $('.old-list div').append(row));
+    document.querySelectorAll('#fridgeList > h3').forEach((h) => {         // 重新數每一區還剩幾樣
+      const n = h.nextElementSibling.children.length;
+      if (n) h.textContent = h.textContent.replace(/\d+/, n);
+      else { h.nextElementSibling.remove(); h.remove(); }
+    });
+  }
+  if (!items.length) $('#fridgeList').innerHTML = '<p class="empty-art">冰箱空空的，放一樣食材吧</p>';
+});
+$('#tidy').addEventListener('click', (e) => {
+  if (e.target.id === 'clearDemo') items = items.filter((it) => !isDemo(it));
+  else if (e.target.id === 'clearOld') {
+    if (!confirm(`要清掉 ${items.filter(expired).length} 樣過期食材嗎？`)) return;
+    items = items.filter((it) => !expired(it));
+  } else return;
+  $('#quickMsg').textContent = '';
+  save(); refresh();
+});
+
+// ④ 首頁：過期的合成一張，點了就去冰箱整理
+const renderHomeManyOld = renderHome;
+renderHome = () => {
+  renderHomeManyOld();
+  const old = [...document.querySelectorAll('#soon .magnet.old')];
+  if (!old.length) return;
+  old.forEach((el) => el.remove());
+  $('#soon').insertAdjacentHTML('beforeend', `<button class="magnet old" id="goTidy"><b>${old.length} 樣過期</b><small>去整理</small></button>`);
+  $('#goTidy').onclick = () => go('fridge');
+};
+renders[renders.indexOf(renderHomeManyOld)] = renderHome;
+
+// ⑤ 手動新增同名食材時，用新的取代舊的，不會一樣東西出現兩筆
+$('#addForm').addEventListener('submit', () => {
+  const last = items[items.length - 1];
+  items = items.filter((it) => it === last || it.name !== last.name);
+  save(); refresh();
+});
+
 // 第 18 步：冰箱是空的，就先打開冰箱
 if (items.length === 0) go('fridge');
 
